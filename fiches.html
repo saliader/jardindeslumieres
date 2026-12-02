@@ -287,6 +287,11 @@ body{overflow-x:clip;}
 .mc-graines-statut{margin-top:8px;font-size:12px;font-weight:600;border-radius:10px;padding:6px 10px;line-height:1.4;}
 .mc-graines-ok{background:var(--green-pale);color:var(--green);}
 .mc-graines-retard{background:var(--purple-pale);color:var(--purple);}
+.mc-graines-retard-list{margin-top:6px;display:flex;flex-direction:column;gap:4px;}
+.mc-graine-row{display:flex;align-items:center;justify-content:space-between;gap:8px;background:rgba(255,255,255,0.55);border-radius:8px;padding:4px 6px;}
+.mc-graine-nom{font-size:12px;font-weight:500;color:var(--purple);flex:1;}
+.mc-graine-select{font-size:11px;font-weight:600;color:var(--purple);background:#fff;border:1px solid rgba(123,111,160,0.35);border-radius:6px;padding:3px 4px;max-width:140px;}
+.mc-graine-select.pending{opacity:.55;pointer-events:none;}
 </style>
 </head>
 <body>
@@ -832,15 +837,111 @@ function statsSoeur(prenom) {
            _pres:presences, _np:np };
 }
 
+// ── Graines en retard : validation manuelle par la responsable ──
+// (pas de nouvelle colonne dans le Web App : « supprimer » reste local au
+//  navigateur de la responsable, « réalisé » envoie un vrai suivi au Sheet)
+const GRAINES_IGNOREES_KEY = 'jdl_graines_ignorees';
+
+function getGrainesIgnorees() {
+  try { return JSON.parse(localStorage.getItem(GRAINES_IGNOREES_KEY) || '{}'); }
+  catch(e) { return {}; }
+}
+function setGrainesIgnorees(obj) {
+  try { localStorage.setItem(GRAINES_IGNOREES_KEY, JSON.stringify(obj)); } catch(e) {}
+}
+function estGraineIgnoree(prenom, graine) {
+  const ign = getGrainesIgnorees();
+  return !!(ign[prenom] && ign[prenom].includes(graine));
+}
+function ignorerGraine(prenom, graine) {
+  const ign = getGrainesIgnorees();
+  if (!ign[prenom]) ign[prenom] = [];
+  if (!ign[prenom].includes(graine)) ign[prenom].push(graine);
+  setGrainesIgnorees(ign);
+}
+function manquantesAffichees(prenom, liste) {
+  return liste.filter(g => !estGraineIgnoree(prenom, g));
+}
+function attr(s) {
+  return String(s||'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+
+function renderGrainesRetard(prenom, manquantes) {
+  return `<div class="mc-graines-statut mc-graines-retard">
+    <div>🕐 En retard · ${pl(manquantes.length,'graine manquante','graines manquantes')}</div>
+    <div class="mc-graines-retard-list">
+      ${manquantes.map(g => `
+        <div class="mc-graine-row" onclick="event.stopPropagation()">
+          <span class="mc-graine-nom">${g}</span>
+          <select class="mc-graine-select" data-prenom="${attr(prenom)}" data-graine="${attr(g)}"
+                  onclick="event.stopPropagation()" onchange="actionGraineRetard(this)">
+            <option value="">⋯</option>
+            <option value="supprimer">🗑️ Supprimer de sa liste</option>
+            <option value="realise">✅ Marquer réalisé (saisi par moi)</option>
+          </select>
+        </div>`).join('')}
+    </div>
+  </div>`;
+}
+
+async function actionGraineRetard(selectEl) {
+  const action = selectEl.value;
+  const prenom = selectEl.dataset.prenom;
+  const graine = selectEl.dataset.graine;
+  if (!action) return;
+
+  if (action === 'supprimer') {
+    if (!confirm(`Retirer « ${graine} » de la liste de retard de ${prenom} ?\n(Ça n'enregistre rien dans le Sheet, ça masque juste ce retard ici.)`)) {
+      selectEl.value = '';
+      return;
+    }
+    ignorerGraine(prenom, graine);
+    renderSynthese();
+    return;
+  }
+
+  if (action === 'realise') {
+    if (!confirm(`Saisir « ${graine} » comme réalisée pour ${prenom} ?\nUn suivi sera enregistré dans le Sheet avec cette graine.`)) {
+      selectEl.value = '';
+      return;
+    }
+    selectEl.classList.add('pending');
+    selectEl.disabled = true;
+    const today = new Date().toISOString().slice(0,10);
+    const data = {
+      "Date du suivi": today,
+      "Graine de la semaine": graine,
+      "Prénom de la sœur": prenom,
+      "Présence": "✅ Présente",
+      "Note libre": "🌱 Graine saisie directement par la responsable (rattrapage retard)."
+    };
+    try {
+      await fetch(WEBAPP_URL, {
+        method:'POST', mode:'no-cors',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify(data)
+      });
+    } catch(e) { /* no-cors : on ne peut pas lire le statut, on continue */ }
+    ignorerGraine(prenom, graine);
+    renderSynthese();
+  }
+}
+
 function setTri(t) { triSynthese = t; renderSynthese(); }
 
 function renderSynthese() {
   current = -1; currentPrenom = '';
-  const items = participants.map((p,i)=>({
-    p, i, prenom: p['Prénom']||'',
-    st: statsSoeur(p['Prénom']),
-    sortie: infoSortie(suiviData[p['Prénom']])
-  }));
+  const items = participants.map((p,i)=>{
+    const prenom = p['Prénom']||'';
+    const st = statsSoeur(prenom);
+    const manquantes = manquantesAffichees(prenom, st ? st.grainesManquantes : toutesGraines);
+    return {
+      p, i, prenom, st,
+      sortie: infoSortie(suiviData[prenom]),
+      manquantes,
+      aJour: toutesGraines.length ? manquantes.length===0 : true
+    };
+  });
 
   // ── Chiffres du cercle (hors sœurs sorties) ──
   const actives  = items.filter(x=>!x.sortie);
@@ -853,7 +954,7 @@ function renderSynthese() {
   const nbAide  = avecSuivi.filter(x=>x.st.niveau===2).length;
   const nbSurv  = avecSuivi.filter(x=>x.st.niveau===1).length;
   const nbSorties = items.filter(x=>x.sortie).length;
-  const nbRetardGraines = toutesGraines.length ? actives.filter(x=>!x.st || !x.st.aJourGraines).length : 0;
+  const nbRetardGraines = toutesGraines.length ? actives.filter(x=>!x.aJour).length : 0;
   const nbAJourGraines  = actives.length - nbRetardGraines;
 
   // ── Tri ──
@@ -875,9 +976,7 @@ function renderSynthese() {
   } else if (triSynthese==='graines') {
     items.sort((a,b)=>{
       if (!!a.sortie !== !!b.sortie) return a.sortie ? 1 : -1;
-      const ra = a.st ? a.st.grainesManquantes.length : toutesGraines.length;
-      const rb = b.st ? b.st.grainesManquantes.length : toutesGraines.length;
-      return rb-ra || a.prenom.localeCompare(b.prenom,'fr');
+      return b.manquantes.length-a.manquantes.length || a.prenom.localeCompare(b.prenom,'fr');
     });
   } else {
     items.sort((a,b)=>a.prenom.localeCompare(b.prenom,'fr'));
@@ -928,9 +1027,9 @@ function renderSynthese() {
           <div class="mc-val ${st.assid.cls}"><b>${st.presences}/${st.np}</b> · ${st.assid.label}</div>
           ${st.dAss?`<div class="mc-sub">${st.dAss}</div>`:''}
           ${st.graines.length?`<div class="mc-graines"><div class="mc-graines-titre">🌱 Graines suivies (${st.graines.length}${toutesGraines.length?'/'+toutesGraines.length:''})</div><ul>${st.graines.map(g=>`<li>${g}</li>`).join('')}</ul></div>`:''}
-          ${toutesGraines.length?(st.aJourGraines
+          ${toutesGraines.length?(x.aJour
             ?`<div class="mc-graines-statut mc-graines-ok">🌸 À jour sur toutes les graines</div>`
-            :`<div class="mc-graines-statut mc-graines-retard">🕐 En retard · ${pl(st.grainesManquantes.length,'graine manquante','graines manquantes')}${st.grainesManquantes.length?' : '+st.grainesManquantes.join(', '):''}</div>`
+            : renderGrainesRetard(x.prenom, x.manquantes)
           ):''}</div>
         <div class="mini-card"><div class="mc-label">📨 AR</div>
           <div class="mc-val ${st.ar.cls}"><b>${st.ar.label}</b></div>
@@ -947,7 +1046,7 @@ function renderSynthese() {
       ${st.raisons.length?`<div class="actions-tags">${st.raisons.map(r=>`<span class="action-tag">${r}</span>`).join('')}</div>`:''}`;
     } else {
       body = `<div class="syn-empty">Aucun suivi enregistré pour l'instant.</div>`
-           + (toutesGraines.length?`<div class="mc-graines-statut mc-graines-retard">🕐 En retard · ${pl(toutesGraines.length,'graine manquante','graines manquantes')}</div>`:'');
+           + (toutesGraines.length && !x.aJour ? renderGrainesRetard(x.prenom, x.manquantes) : '');
     }
 
     html += `<div class="semaine-card syn-card ${prioCls}" onclick="goTo(${x.i})">

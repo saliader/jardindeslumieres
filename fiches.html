@@ -934,12 +934,14 @@ function renderSynthese() {
   const items = participants.map((p,i)=>{
     const prenom = p['Prénom']||'';
     const st = statsSoeur(prenom);
-    const manquantes = manquantesAffichees(prenom, st ? st.grainesManquantes : toutesGraines);
+    const sortie = infoSortie(suiviData[prenom]);
+    // Une sœur sortie du jardin n'est plus comptabilisée ni affichée sur les graines en retard
+    const manquantes = sortie ? [] : manquantesAffichees(prenom, st ? st.grainesManquantes : toutesGraines);
     return {
       p, i, prenom, st,
-      sortie: infoSortie(suiviData[prenom]),
+      sortie,
       manquantes,
-      aJour: toutesGraines.length ? manquantes.length===0 : true
+      aJour: sortie ? true : (toutesGraines.length ? manquantes.length===0 : true)
     };
   });
 
@@ -1027,7 +1029,7 @@ function renderSynthese() {
           <div class="mc-val ${st.assid.cls}"><b>${st.presences}/${st.np}</b> · ${st.assid.label}</div>
           ${st.dAss?`<div class="mc-sub">${st.dAss}</div>`:''}
           ${st.graines.length?`<div class="mc-graines"><div class="mc-graines-titre">🌱 Graines suivies (${st.graines.length}${toutesGraines.length?'/'+toutesGraines.length:''})</div><ul>${st.graines.map(g=>`<li>${g}</li>`).join('')}</ul></div>`:''}
-          ${toutesGraines.length?(x.aJour
+          ${(toutesGraines.length && !x.sortie)?(x.aJour
             ?`<div class="mc-graines-statut mc-graines-ok">🌸 À jour sur toutes les graines</div>`
             : renderGrainesRetard(x.prenom, x.manquantes)
           ):''}</div>
